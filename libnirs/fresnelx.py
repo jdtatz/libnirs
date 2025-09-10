@@ -6,11 +6,8 @@ Contini, D., Martelli, F., & Zaccanti, G. (1997). Photon migration through a tur
 import math
 from functools import partial
 
-import jax
-import jax.numpy as jnp
-from jax.lax import cond
-
 from .quadrature import quad
+from .utilsx import arraylike_namespace, is_static_scalar_obj
 
 _USE_ALT_G_COEF = True
 _USE_SEP_QUAD = False
@@ -74,16 +71,12 @@ def _r_phi_j_from_ints(n1, n2, g, rf_u1_int, rf_u2_int, *, xp):
 
 
 def _r_phi_j_cond(n1, n2, rf_uk_int_func, *, xp):
-    def _eq_cond_fn(n1, n2):
-        out = jax.eval_shape(lambda a, b: a / b, n1, n2)
-        z = xp.zeros(shape=out.shape, dtype=out.dtype, device=out.sharding)
-        return z, z
-
     # FIXME: use a lazy_where
-    if xp is jnp and jnp.ndim(n1) == 0 and jnp.ndim(n2) == 0:
-        return cond(n1 == n2, _eq_cond_fn, rf_uk_int_func, n1, n2)
-    else:
-        return rf_uk_int_func(n1, n2)
+    is_eq = n1 == n2
+    if is_static_scalar_obj(is_eq) and is_eq:
+        return 0, 0
+    r_phi, r_j = rf_uk_int_func(n1, n2)
+    return xp.where(is_eq, 0, r_phi), xp.where(is_eq, 0, r_j)
 
 
 def _impedence_from_parts(r_phi, r_j):
@@ -124,24 +117,28 @@ def _r_phi_j_quad(n1, n2, *, xp):
     return _r_phi_j_cond(n1, n2, partial(_r_phi_j_quad_inner, xp=xp), xp=xp)
 
 
-def impedence_quad(n1, n2, *, xp=jnp):
+def impedence_quad(n1, n2, *, xp=None):
+    xp = arraylike_namespace(n1, n2) if xp is None else xp
     r_phi, r_j = _r_phi_j_quad(n1, n2, xp=xp)
     return _impedence_from_parts(r_phi, r_j)
 
 
 # NOTE: Testing Only
-def _reflectance_coeff_quad(n1, n2, *, xp=jnp):
+def _reflectance_coeff_quad(n1, n2, *, xp=None):
+    xp = arraylike_namespace(n1, n2) if xp is None else xp
     _, r_j = _r_phi_j_quad(n1, n2, xp=xp)
     return _refl_from_parts(r_j)
 
 
 # NOTE: Testing Only
-def _fluence_rate_coeff_quad(n1, n2, *, xp=jnp):
+def _fluence_rate_coeff_quad(n1, n2, *, xp=None):
+    xp = arraylike_namespace(n1, n2) if xp is None else xp
     r_phi, _ = _r_phi_j_quad(n1, n2, xp=xp)
     return _fluen_from_parts(r_phi)
 
 
-def ecbc_coeffs_quad(n1, n2, *, xp=jnp):
+def ecbc_coeffs_quad(n1, n2, *, xp=None):
+    xp = arraylike_namespace(n1, n2) if xp is None else xp
     r_phi, r_j = _r_phi_j_quad(n1, n2, xp=xp)
     return (
         _impedence_from_parts(r_phi, r_j),
@@ -219,10 +216,7 @@ def _r_phi_j_exact_inner(n1, n2, *, xp):
     g = _g_expr(n1, n2)
     rf_u1_int = _rf_u1_int_exact(g, p, xp=xp) / xp.where(is_lower, (1 - g), (1 + g))
     # FIXME: use either a lazy_where or a unified
-    if xp is jnp and jnp.ndim(is_lower) == 0:
-        rf_u2_int = cond(is_lower, partial(_lower_rf_u2_int_exact, xp=xp), partial(_upper_rf_u2_int_exact, xp=xp), g, p)
-    else:
-        rf_u2_int = xp.where(is_lower, _lower_rf_u2_int_exact(g, p, xp=xp), _upper_rf_u2_int_exact(g, p, xp=xp))
+    rf_u2_int = xp.where(is_lower, _lower_rf_u2_int_exact(g, p, xp=xp), _upper_rf_u2_int_exact(g, p, xp=xp))
     return _r_phi_j_from_ints(n1, n2, g, rf_u1_int, rf_u2_int, xp=xp)
 
 
@@ -231,24 +225,28 @@ def _r_phi_j_exact(n1, n2, *, xp):
     return _r_phi_j_cond(n1, n2, partial(_r_phi_j_exact_inner, xp=xp), xp=xp)
 
 
-def impedence_exact(n1, n2, *, xp=jnp):
+def impedence_exact(n1, n2, *, xp=None):
+    xp = arraylike_namespace(n1, n2) if xp is None else xp
     r_phi, r_j = _r_phi_j_exact(n1, n2, xp=xp)
     return _impedence_from_parts(r_phi, r_j)
 
 
 # NOTE: Testing Only
-def _reflectance_coeff_exact(n1, n2, *, xp=jnp):
+def _reflectance_coeff_exact(n1, n2, *, xp=None):
+    xp = arraylike_namespace(n1, n2) if xp is None else xp
     _, r_j = _r_phi_j_exact(n1, n2, xp=xp)
     return _refl_from_parts(r_j)
 
 
 # NOTE: Testing Only
-def _fluence_rate_coeff_exact(n1, n2, *, xp=jnp):
+def _fluence_rate_coeff_exact(n1, n2, *, xp=None):
+    xp = arraylike_namespace(n1, n2) if xp is None else xp
     r_phi, _ = _r_phi_j_exact(n1, n2, xp=xp)
     return _fluen_from_parts(r_phi)
 
 
-def ecbc_coeffs_exact(n1, n2, *, xp=jnp):
+def ecbc_coeffs_exact(n1, n2, *, xp=None):
+    xp = arraylike_namespace(n1, n2) if xp is None else xp
     r_phi, r_j = _r_phi_j_exact(n1, n2, xp=xp)
     return (
         _impedence_from_parts(r_phi, r_j),

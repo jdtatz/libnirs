@@ -9,6 +9,11 @@ def arraylike_namespace(*xs, default=np):
     return array_namespace(*xs)
 
 
+def is_static_scalar_obj(x):
+    """Return True if `x` is either a python scalar or a numpy scalar object"""
+    return isinstance(x, (bool, int, float, complex, type(None), np.generic))
+
+
 def iscomplexobj(x, *, xp=None):
     """
     Check for a complex type or an array of complex numbers.
