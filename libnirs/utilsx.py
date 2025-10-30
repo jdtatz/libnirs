@@ -1,10 +1,10 @@
 import numpy as np
-from array_api_compat import array_namespace, is_array_api_obj
+from array_api_compat import array_namespace
 
 
 def arraylike_namespace(*xs, default=np):
     """Wrapper for `array_api_compat.array_namespace` that returns `default` when none of `xs` are arrays."""
-    if not any(map(is_array_api_obj, xs)):
+    if all(map(is_static_scalar_obj, xs)):
         return default
     return array_namespace(*xs)
 
