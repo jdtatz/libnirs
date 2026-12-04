@@ -15,13 +15,20 @@ def _custom_quadrature_vjp_fwd(integrate, f, a: CustomVJPPrimal, b: CustomVJPPri
     return integral, aux
 
 
+def _vjp_single_inner(f, pre, post, primal):
+    return f(*pre, primal, *post)
+
+
 def vjp_single(f, argnum, *primals):
     pre, post = primals[:argnum], primals[1 + argnum :]
 
-    def inner(pre, post, primal):
-        return f(*pre, primal, *post)
+    return jax.vjp(jax.tree_util.Partial(partial(_vjp_single_inner, f), pre, post), primals[argnum])
 
-    return jax.vjp(jax.tree_util.Partial(inner, pre, post), primals[argnum])
+
+def _wrapped_vjp_single(f, argnum, grad, x, *args):
+    _primals_out, f_vjp = vjp_single(f, argnum, x, *args)
+    (g_arg,) = f_vjp(grad)
+    return g_arg
 
 
 def _custom_quadrature_vjp_bwd(integrate, f, aux, grad):
@@ -36,13 +43,7 @@ def _custom_quadrature_vjp_bwd(integrate, f, aux, grad):
 
     grad_args = []
     for i, i_p in enumerate(args_p):
-
-        def inner(x, *args):
-            _primals_out, f_vjp = vjp_single(f, 1 + i, x, *args)
-            (g_arg,) = f_vjp(grad)
-            return g_arg
-
-        grad_arg = (integrate(inner, a, b, args=args)) if i_p else zero_from_primal(args[i], True)
+        grad_arg = (integrate(partial(_wrapped_vjp_single, f, 1 + i, grad), a, b, args=args)) if i_p else zero_from_primal(args[i], True)
         grad_args.append(grad_arg)
 
     return grad_a, grad_b, tuple(grad_args)

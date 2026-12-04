@@ -54,11 +54,12 @@ def fourier_bessel_j0(omega):
     return gamma((1 - 1j * omega) / 2) / gamma((1 + 1j * omega) / 2) * 2 ** (-1j * omega)
 
 
-def hankel_transform(integrand, rho, /, *integrand_args, xp, **quad_kwds):
-    def hankel_integrand(s, r, /, *args):
-        return s * j0(s * r) * integrand(s, *args)
+def hankel_integrand(integrand, s, r, /, *args):
+    return s * j0(s * r) * integrand(s, *args)
 
-    return quad(hankel_integrand, 0, inf, args=(rho, *integrand_args), xp=xp, **quad_kwds)
+
+def hankel_transform(integrand, rho, /, *integrand_args, xp, **quad_kwds):
+    return quad(partial(hankel_integrand, integrand), 0, inf, args=(rho, *integrand_args), xp=xp, **quad_kwds)
 
 
 def _n_layer_refl(s, z0, zb, ls, D, k2, *, xp):

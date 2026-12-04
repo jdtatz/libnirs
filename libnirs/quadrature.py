@@ -22,13 +22,14 @@ def _get_quadax_rule(rule: str):
         raise ValueError(rule)
 
 
-def _get_quadax_integrator(rule: str, use_custom_quadrature: bool = True):
+def _adaptive_quadrature(rule, f, a, b, args, **kwargs):
+    y, _info = adaptive_quadrature(rule, f, (a, b), args=args, **kwargs)
+    return y
+
+
+def _get_quadax_integrator(rule: str, use_custom_quadrature: bool = True, /, **kwargs):
     qrule = _get_quadax_rule(rule)
-
-    def _wrapped_quad(f, a, b, args):
-        y, _info = adaptive_quadrature(qrule, f, (a, b), args=args)
-        return y
-
+    _wrapped_quad = partial(_adaptive_quadrature, qrule, **kwargs)
     if use_custom_quadrature:
         from .jax_custom_quadrature import custom_quadrature
 
@@ -55,6 +56,7 @@ def quad(
     _use_quadax: bool = _HAVE_QUADAX,
     _use_custom_quadrature: bool = True,
     xp,
+    **kwargs,
 ) -> Array:
     """Compute a definite integral.
 
@@ -62,15 +64,15 @@ def quad(
     """
     # FIXME: this might be a mistake later if the array-api officaly adds quadrature, but with a diffrent signature
     if hasattr(xp, "quad"):
-        integral, _info = xp.quad(integrand, a, b, args=args, rule=rule)
+        integral, _info = xp.quad(integrand, a, b, args=args, rule=rule, **kwargs)
     elif is_jax_namespace(xp) and _use_quadax:
         assert _HAVE_QUADAX
-        wrapped_integrator = _get_quadax_integrator(rule, _use_custom_quadrature)
+        wrapped_integrator = _get_quadax_integrator(rule, _use_custom_quadrature, **kwargs)
         integral = wrapped_integrator(integrand, a, b, args)
     else:
         from scipy.integrate import quad_vec
 
-        integral, _err = quad_vec(integrand, a, b, args=args, quadrature=rule)
+        integral, _err = quad_vec(integrand, a, b, args=args, quadrature=rule, **kwargs)
     return integral
 
 
