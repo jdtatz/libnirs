@@ -38,6 +38,37 @@ def _get_quadax_integrator(rule: str, use_custom_quadrature: bool = True, /, **k
         return _wrapped_quad
 
 
+# FIXME: `scipy.integrate.quad_vec` is missing the ability to pass `nan_policy='omit'`, see https://docs.scipy.org/doc/scipy/dev/api-dev/nan_policy.html
+def _fix_nans_f(f, *args, **kwargs):
+    from .utilsx import arraylike_namespace
+
+    res = f(*args, **kwargs)
+    xp = arraylike_namespace(res)
+    return xp.nan_to_num(res)
+
+
+def _quad_vec(f, a, b, *args, **kwargs):
+    from scipy.integrate import quad_vec
+
+    # TODO: remove `float(...)` wrapping once `quad_vec` gains array-api support
+    integral, _err = quad_vec(partial(_fix_nans_f, f), float(a), float(b), args=args, **kwargs)
+    return integral
+
+
+def _wrapped_jax_quadvec(rule, f, a, b, args, **kwargs):
+    import jax
+
+    out_type = jax.eval_shape(f, (a + b), *args)
+    return jax.pure_callback(
+        partial(_quad_vec, f, quadrature=rule, **kwargs),
+        out_type,
+        a,
+        b,
+        *args,
+        vmap_method="expand_dims",
+    )
+
+
 # FIXME: use the actual Protocol once the array-api typing project is ready
 Array: TypeAlias = Any
 # TODO: include 0-dim Arrays, and maybe size=1 Arrays?
@@ -69,6 +100,10 @@ def quad(
         assert _HAVE_QUADAX
         wrapped_integrator = _get_quadax_integrator(rule, _use_custom_quadrature, **kwargs)
         integral = wrapped_integrator(integrand, a, b, args)
+    elif is_jax_namespace(xp):
+        from .jax_custom_quadrature import custom_quadrature
+
+        integral = custom_quadrature(partial(_wrapped_jax_quadvec, rule, **kwargs), integrand, a, b, args)
     else:
         from scipy.integrate import quad_vec
 
