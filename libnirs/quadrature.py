@@ -5,7 +5,7 @@ from typing import Any, Concatenate, Literal, SupportsFloat, TypeAlias
 from array_api_compat import is_jax_namespace
 
 try:
-    from quadax import GaussKronrodRule, adaptive_quadrature
+    from quadax import GaussKronrodRule, LeibnizAdjoint, adaptive_quadrature
 
     _HAVE_QUADAX = True
 except ImportError:
@@ -23,7 +23,8 @@ def _get_quadax_rule(rule: str):
 
 
 def _adaptive_quadrature(rule, f, a, b, args, **kwargs):
-    y, _info = adaptive_quadrature(rule, f, (a, b), args=args, **kwargs)
+    # TODO: make `adjoint` a param
+    y, _info = adaptive_quadrature(rule, f, (a, b), args=args, adjoint=LeibnizAdjoint(), **kwargs)
     return y
 
 
@@ -85,7 +86,7 @@ def quad(
     args=(),
     rule: Literal["gk21", "gk15"] = "gk21",
     _use_quadax: bool = _HAVE_QUADAX,
-    _use_custom_quadrature: bool = True,
+    _use_custom_quadrature: bool = False,
     xp,
     **kwargs,
 ) -> Array:
