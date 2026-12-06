@@ -25,7 +25,7 @@ def vjp_single(f, argnum, *primals):
     return jax.vjp(jax.tree_util.Partial(partial(_vjp_single_inner, f), pre, post), primals[argnum])
 
 
-def _wrapped_vjp_single(f, argnum, grad, x, *args):
+def _wrapped_vjp_single(f, argnum, x, grad, *args):
     _primals_out, f_vjp = vjp_single(f, argnum, x, *args)
     (g_arg,) = f_vjp(grad)
     return g_arg
@@ -43,7 +43,11 @@ def _custom_quadrature_vjp_bwd(integrate, f, aux, grad):
 
     grad_args = []
     for i, i_p in enumerate(args_p):
-        grad_arg = (integrate(partial(_wrapped_vjp_single, f, 1 + i, grad), a, b, args=args)) if i_p else zero_from_primal(args[i], True)
+        grad_arg = (
+            (integrate(jax.jit(partial(_wrapped_vjp_single, f, 1 + i)), a, b, args=(grad, *args)))
+            if i_p
+            else zero_from_primal(args[i], True)
+        )
         grad_args.append(grad_arg)
 
     return grad_a, grad_b, tuple(grad_args)
