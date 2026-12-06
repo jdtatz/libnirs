@@ -50,16 +50,18 @@ def j0(x, *, xp=None):
         return _sc_j0(x)
 
 
-def fourier_bessel_j0(omega):
-    return gamma((1 - 1j * omega) / 2) / gamma((1 + 1j * omega) / 2) * 2 ** (-1j * omega)
+def fourier_bessel_j0(omega, *, xp=None):
+    return gamma((1 - 1j * omega) / 2, xp=xp) / gamma((1 + 1j * omega) / 2, xp=xp) * 2 ** (-1j * omega)
 
 
-def hankel_integrand(integrand, s, r, /, *args):
-    return s * j0(s * r) * integrand(s, *args)
+def hankel_integrand(integrand, s, r, /, *args, xp=None):
+    return s * j0(s * r, xp=xp) * integrand(s, *args)
 
 
-def hankel_transform(integrand, rho, /, *integrand_args, xp, **quad_kwds):
-    return quad(partial(hankel_integrand, integrand), 0, inf, args=(rho, *integrand_args), xp=xp, **quad_kwds)
+def hankel_transform(integrand, rho, /, *integrand_args, xp, quad_kwargs=None):
+    if quad_kwargs is None:
+        quad_kwargs = {}
+    return quad(partial(hankel_integrand, integrand, xp=xp), 0, inf, args=(rho, *integrand_args), xp=xp, **quad_kwargs)
 
 
 def _n_layer_refl(s, z0, zb, ls, D, k2, *, xp):
@@ -129,8 +131,8 @@ def _prep_splat(ls, D, k2):
     return (D[0], k2[0], *chain.from_iterable(zip(ls, D[1:], k2[1:])))
 
 
-def hankel_n_layer_reflectance(rho, z0, zb, ls, D, k2, *, xp, **quad_kwds):
-    return hankel_transform(partial(_splat_n_layer_refl, xp=xp), rho, z0, zb, *_prep_splat(ls, D, k2), xp=xp, **quad_kwds)
+def hankel_n_layer_reflectance(rho, z0, zb, ls, D, k2, *, xp, quad_kwargs=None):
+    return hankel_transform(partial(_splat_n_layer_refl, xp=xp), rho, z0, zb, *_prep_splat(ls, D, k2), xp=xp, quad_kwargs=quad_kwargs)
 
 
 def _D(mua, musp):
@@ -145,7 +147,7 @@ def _ss_k2(mua, D):
     return mua / D
 
 
-def model_nlayer_ss(rho, mua, musp, depths, n_media, n_ext, *, xp=None, **quad_kwds):
+def model_nlayer_ss(rho, mua, musp, depths, n_media, n_ext, *, xp=None, quad_kwargs=None):
     """Model Steady-State Reflectance in N Layers with Partial-Current Boundary Condition.
     Source: "Noninvasive determination of the optical properties of two-layered turbid media"
     parameters:
@@ -164,14 +166,14 @@ def model_nlayer_ss(rho, mua, musp, depths, n_media, n_ext, *, xp=None, **quad_k
     # assert depths[0] >= z0
     zb = 2 * D1 * imp
     k2 = _map_tuples(_ss_k2, mua, D)
-    return hankel_n_layer_reflectance(rho, z0, zb, depths, D, k2, xp=xp, **quad_kwds) / (2 * pi)
+    return hankel_n_layer_reflectance(rho, z0, zb, depths, D, k2, xp=xp, quad_kwargs=quad_kwargs) / (2 * pi)
 
 
 def _fd_k2(src_k, mua, D):
     return (mua + 1j * src_k) / D
 
 
-def model_nlayer_fd(rho, mua, musp, depths, spatial_freq, n_media, n_ext, *, xp=None, **quad_kwds):
+def model_nlayer_fd(rho, mua, musp, depths, spatial_freq, n_media, n_ext, *, xp=None, quad_kwargs=None):
     """Model Frequency-Domain Reflectance in N Layers with Partial-Current Boundary Condition.
     Source: "Noninvasive determination of the optical properties of two-layered turbid media"
     parameters:
@@ -192,14 +194,14 @@ def model_nlayer_fd(rho, mua, musp, depths, spatial_freq, n_media, n_ext, *, xp=
     zb = 2 * D1 * imp
     src_k = 2 * pi * n_media * spatial_freq
     k2 = _map_tuples(partial(_fd_k2, src_k), mua, D)
-    return hankel_n_layer_reflectance(rho, z0, zb, depths, D, k2, xp=xp, **quad_kwds) / (2 * pi)
+    return hankel_n_layer_reflectance(rho, z0, zb, depths, D, k2, xp=xp, quad_kwargs=quad_kwargs) / (2 * pi)
 
 
 def _g1_k2(tau, k0, mua, musp, D, bfi):
     return (mua + 2 * musp * k0**2 * bfi * tau) / D
 
 
-def model_nlayer_g1_unnorm(rho, mua, musp, depths, bfi, wavelength, tau, n_media, n_ext, *, xp=None, **quad_kwds):
+def model_nlayer_g1_unnorm(rho, mua, musp, depths, bfi, wavelength, tau, n_media, n_ext, *, xp=None, quad_kwargs=None):
     """Model G1 (unnormalized electric field autocorrelation) for Diffuse Correlation Spectroscopy in N Layers with Partial-Current Boundary Condition.
     Source1: "Noninvasive determination of the optical properties of two-layered turbid media"
     Source2: "Diffuse optics for tissue monitoring and tomography"
@@ -223,4 +225,4 @@ def model_nlayer_g1_unnorm(rho, mua, musp, depths, bfi, wavelength, tau, n_media
     zb = 2 * D1 * imp
     k0 = 2 * pi * n_media / wavelength
     k2 = _map_tuples(partial(_g1_k2, tau, k0), mua, musp, D, bfi)
-    return hankel_n_layer_reflectance(rho, z0, zb, depths, D, k2, xp=xp, **quad_kwds) / (2 * pi)
+    return hankel_n_layer_reflectance(rho, z0, zb, depths, D, k2, xp=xp, quad_kwargs=quad_kwargs) / (2 * pi)
