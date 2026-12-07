@@ -4,7 +4,7 @@ from math import inf, pi
 
 from .modelx import _impedence
 from .quadrature import quad
-from .utilsx import arraylike_namespace
+from .utilsx import arraylike_namespace, iscomplexobj
 
 
 def gamma(x, *, xp=None):
@@ -55,6 +55,9 @@ def fourier_bessel_j0(omega, *, xp=None):
 
 
 def hankel_integrand(integrand, s, r, /, *args, xp=None):
+    # FIXME: scipy.integrate.tanhsinh makes `s` complex if any of the args are complex [TODO: send a fix upstream]
+    if iscomplexobj(s, xp=xp):
+        s = s.real
     return s * j0(s * r, xp=xp) * integrand(s, *args)
 
 
