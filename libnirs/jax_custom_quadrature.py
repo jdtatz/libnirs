@@ -1,6 +1,7 @@
 from functools import partial
 
 import jax
+import jax.numpy as jnp
 from jax.custom_derivatives import CustomVJPPrimal, zero_from_primal
 
 
@@ -15,20 +16,19 @@ def _custom_quadrature_vjp_fwd(integrate, f, a: CustomVJPPrimal, b: CustomVJPPri
     return integral, aux
 
 
-def _vjp_single_inner(f, pre, post, primal):
-    return f(*pre, primal, *post)
+def _vjp_from_fwd_bwd(fwd, bwd, x, grad, *args):
+    # FIXME: is this actually a good idea (to handle scipy.integrate.tanhsinh?)
+    if jnp.size(x) > 1 and jnp.shape(x) != jnp.shape(grad):
+        assert x.shape[:-1] == grad.shape[:-1]
+        assert grad.shape[-1] == 1
+        assert all(a.shape[-1] == 1 for a in args)
+        inner = partial(_vjp_from_fwd_bwd, fwd, bwd)
+        wrapped = jax.vmap(inner, [grad.ndim - 1] + [None] * (1 + len(args)), out_axes=grad.ndim - 1)
+        out = wrapped(x, grad[..., 0], *(a[..., 0] for a in args))
+        return out
 
-
-def vjp_single(f, argnum, *primals):
-    pre, post = primals[:argnum], primals[1 + argnum :]
-
-    return jax.vjp(jax.tree_util.Partial(partial(_vjp_single_inner, f), pre, post), primals[argnum])
-
-
-def _wrapped_vjp_single(f, argnum, x, grad, *args):
-    _primals_out, f_vjp = vjp_single(f, argnum, x, *args)
-    (g_arg,) = f_vjp(grad)
-    return g_arg
+    _primals_out, residuals = fwd(x, *args)
+    return bwd(residuals, grad)
 
 
 def _custom_quadrature_vjp_bwd(integrate, f, aux, grad):
@@ -43,11 +43,13 @@ def _custom_quadrature_vjp_bwd(integrate, f, aux, grad):
 
     grad_args = []
     for i, i_p in enumerate(args_p):
-        grad_arg = (
-            (integrate(jax.jit(partial(_wrapped_vjp_single, f, 1 + i)), a, b, args=(grad, *args)))
-            if i_p
-            else zero_from_primal(args[i], True)
-        )
+        if i_p:
+            fwd, bwd = jax.fwd_and_bwd(f, 1 + i, jitted=False)
+            wrapped = partial(_vjp_from_fwd_bwd, fwd, bwd)
+            wrapped = jax.jit(wrapped)
+            grad_arg = integrate(wrapped, a, b, args=(grad, *args))
+        else:
+            grad_arg = zero_from_primal(args[i], True)
         grad_args.append(grad_arg)
 
     return grad_a, grad_b, tuple(grad_args)

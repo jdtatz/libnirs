@@ -5,7 +5,7 @@ from typing import Any, Concatenate, Literal, SupportsFloat, TypeAlias
 from array_api_compat import is_jax_namespace
 
 try:
-    from quadax import GaussKronrodRule, LeibnizAdjoint, adaptive_quadrature
+    from quadax import GaussKronrodRule, TanhSinhRule, LeibnizAdjoint, adaptive_quadrature
 
     _HAVE_QUADAX = True
 except ImportError:
@@ -18,6 +18,8 @@ def _get_quadax_rule(rule: str):
         return GaussKronrodRule(order=order)
     elif rule == "genz-malik":
         raise NotImplementedError("quadax doesn't support n-dimensional genz-malik cubature yet")
+    elif rule == "tanhsinh":
+        return TanhSinhRule()
     else:
         raise ValueError(rule)
 
@@ -52,7 +54,12 @@ def _quad_vec(f, a, b, *args, **kwargs):
     from scipy.integrate import quad_vec
 
     # TODO: remove `float(...)` wrapping once `quad_vec` gains array-api support
-    integral, _err = quad_vec(partial(_fix_nans_f, f), float(a), float(b), args=args, **kwargs)
+    if not isinstance(a, (int, float)):
+        a = float(a.flatten()[0])
+    if not isinstance(b, (int, float)):
+        b = float(b.flatten()[0])
+
+    integral, _err = quad_vec(partial(_fix_nans_f, f), a, b, args=args, **kwargs)
     return integral
 
 
@@ -60,14 +67,21 @@ def _wrapped_jax_quadvec(rule, f, a, b, args, **kwargs):
     import jax
 
     out_type = jax.eval_shape(f, (a + b), *args)
-    return jax.pure_callback(
-        partial(_quad_vec, f, quadrature=rule, **kwargs),
-        out_type,
-        a,
-        b,
-        *args,
-        vmap_method="expand_dims",
-    )
+    return jax.pure_callback(partial(_quad_vec, f, quadrature=rule, **kwargs), out_type, a, b, *args, vmap_method="broadcast_all")
+
+
+def _tanhsinh(f, a, b, *args, **kwargs):
+    from scipy.integrate import tanhsinh
+
+    res = tanhsinh(f, a, b, args=args, **kwargs)
+    return res.integral
+
+
+def _wrapped_jax_tanhsinh(f, a, b, args, **kwargs):
+    import jax
+
+    out_type = jax.eval_shape(f, (a + b), *args)
+    return jax.pure_callback(partial(_tanhsinh, f, **kwargs), out_type, a, b, *args, vmap_method="expand_dims")
 
 
 # FIXME: use the actual Protocol once the array-api typing project is ready
@@ -84,7 +98,7 @@ def quad(
     *,
     # NOTE: this is `P.args`, but it's invalid to use `ParamSpecArgs` outside of annotating `*args`
     args=(),
-    rule: Literal["gk21", "gk15"] = "gk21",
+    rule: Literal["gk21", "gk15", "tanhsinh"] = "gk21",
     _use_quadax: bool = _HAVE_QUADAX,
     _use_custom_quadrature: bool = False,
     xp,
@@ -101,14 +115,18 @@ def quad(
         assert _HAVE_QUADAX
         wrapped_integrator = _get_quadax_integrator(rule, _use_custom_quadrature, **kwargs)
         integral = wrapped_integrator(integrand, a, b, args)
+    elif is_jax_namespace(xp) and rule == "tanhsinh":
+        from .jax_custom_quadrature import custom_quadrature
+
+        integral = custom_quadrature(partial(_wrapped_jax_tanhsinh, **kwargs), integrand, a, b, args)
     elif is_jax_namespace(xp):
         from .jax_custom_quadrature import custom_quadrature
 
         integral = custom_quadrature(partial(_wrapped_jax_quadvec, rule, **kwargs), integrand, a, b, args)
+    elif rule == "tanhsinh":
+        integral = _tanhsinh(integrand, a, b, *args, **kwargs)
     else:
-        from scipy.integrate import quad_vec
-
-        integral, _err = quad_vec(integrand, a, b, args=args, quadrature=rule, **kwargs)
+        integral = _quad_vec(integrand, a, b, *args, quadrature=rule, **kwargs)
     return integral
 
 
