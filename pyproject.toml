@@ -14,7 +14,7 @@ dependencies = [
     "scipy",
     "array-api-compat",
     "array-api-extra",
-    "jax",
+    "jax>=0.12",
 ]
 
 [project.optional-dependencies]

@@ -14,15 +14,14 @@ USE_EXACT_COEFS = True
 def erfcx(x, *, xp=None):
     from array_api_compat import is_jax_namespace
 
+    xp = arraylike_namespace(x) if xp is None else xp
+
     if hasattr(xp, "erfcx"):
         return xp.erfcx(x)
     elif hasattr(xp, "special") and hasattr(xp.special, "erfcx"):
         return xp.special.erfcx(x)
     elif is_jax_namespace(xp):
-        try:
-            from jax.scipy.special import erfcx as _jax_erfcx
-        except ImportError:
-            from .special import erfcx as _jax_erfcx
+        from jax.scipy.special import erfcx as _jax_erfcx
 
         return _jax_erfcx(x)
     else:
