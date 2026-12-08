@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "libnirs"
 dynamic = ["version"]
 description = "Library for NIRS analysis"
-license = {text = "Proprietary"}
+license = "LicenseRef-Proprietary"
 authors = [{name = "Julia Tatz", email = "julia.tatz@childrens.harvard.edu"}]
 requires-python = ">=3.12"
 dependencies = [
