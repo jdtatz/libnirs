@@ -107,12 +107,49 @@ def _fast_hankel_transform_inner(vals, /, dln, offset=0, xp=None, axis: int = -1
     log_coefs = _log_fourier_bessel_j0(wq, offset, xp=xp)
 
     fres = (fft.fft if is_complex else fft.rfft)(vals, axis=axis)
+    # FIXME: this will break if `axis != -1`
     fres *= xp.exp(-log_coefs)
     hres = (fft.ifft if is_complex else fft.irfft)(fres, axis=axis)
-    return xp.flip(hres)
+    return xp.flip(hres, axis=axis)
 
 
-def _fast_hankel_transform(integrand, /, *integrand_args, log_limits: float | tuple[float, float], npoints: int, xp=None):
+def _vec_interp(x, xvals, fvals, /, *, xp=None):
+    """vectorized version of `xp.interp`"""
+    from array_api_compat import is_jax_namespace
+
+    xp = arraylike_namespace(x, xvals, fvals) if xp is None else xp
+
+    if is_jax_namespace(xp):
+        # TODO: jit compile and cache the wrapped function
+        wrapped = xp.vectorize(xp.interp, signature="(),(n),(n)->()")
+        return wrapped(x, xvals, fvals)
+
+    assert xp.ndim(xvals) == 1
+    # TODO: handle `x < xvals[0] or x >= xvals[-1]`
+    if xp.any(xp.less(x, xvals[0]) | xp.greater_equal(x, xvals[-1])):
+        raise ValueError
+    (nvals,) = xp.shape(xvals)
+    assert xp.shape(fvals)[-1] == nvals
+    idx = xp.searchsorted(xvals, x, side="right") - 1
+    # NOTE: assuming fvals.size >> x.size, so defer slope calc till after xp.take
+    # slopes = xp.diff(fvals, axis=-1) / xp.diff(xvals)
+    lx = xp.take(xvals, idx, axis=0)
+    rx = xp.take(xvals, 1 + idx, axis=0)
+    # NOTE: take_along_axis requires both inputs to have the same number of dims
+    batch_shape = xp.broadcast_shapes(idx.shape, fvals.shape[:-1])
+    fvals = xp.broadcast_to(fvals, (*batch_shape, fvals.shape[-1]))
+    idx = xp.broadcast_to(xp.expand_dims(idx, axis=-1), (*batch_shape, 1))
+    ly = xp.squeeze(xp.take_along_axis(fvals, idx, axis=-1), axis=-1)
+    ry = xp.squeeze(xp.take_along_axis(fvals, 1 + idx, axis=-1), axis=-1)
+    slope = (ry - ly) / (rx - lx)
+    res = slope * (x - lx) + ly
+    # TODO: handle nans likes numpy does?
+    # res = xp.where(xp.isnan(res), slope * (x - rx) + ry, res)
+    # res = xp.where(xp.isnan(res) & (ly == ry), ly, res)
+    return xp.where(x == lx, ly, res)
+
+
+def _fast_hankel_transform(integrand, rho, /, *integrand_args, log_limits: float | tuple[float, float], npoints: int, xp=None):
     xp = arraylike_namespace(*integrand_args) if xp is None else xp
     # NOTE: The `retstep` param is not a part of the standard `xp.linspace`
     match log_limits:
@@ -130,9 +167,10 @@ def _fast_hankel_transform(integrand, /, *integrand_args, log_limits: float | tu
     log_r = xp.flip(offset - log_s)
     r = xp.exp(log_r)
     s = xp.exp(log_s)
-    res = s * integrand(s, *integrand_args)
+    res = s * integrand(s, *(xp.expand_dims(a, axis=-1) if xp.ndim(a) else a for a in integrand_args))
     hres = _fast_hankel_transform_inner(res, dln, offset=offset, xp=xp) / r
-    return hres, log_r
+    # TODO: `interp(log(rho), log_r, _)` or `interp(rho, exp(log_r), _)`
+    return _vec_interp(rho, xp.exp(log_r), hres, xp=xp)
 
 
 def _n_layer_refl(s, z0, zb, ls, D, k2, *, xp):
@@ -398,10 +436,11 @@ def _nlayer_reflectance_quad(rho, z0, zb, ls, D, k2, *, xp, quad_kwargs=None):
     return hankel_transform(partial(_splat_n_layer_refl, xp=xp), rho, z0, zb, *_prep_splat(ls, D, k2), xp=xp, quad_kwargs=quad_kwargs)
 
 
-def _nlayer_reflectance_fht(z0, zb, ls, D, k2, *, xp, fht_kwargs=None):
+def _nlayer_reflectance_fht(rho, z0, zb, ls, D, k2, *, xp, fht_kwargs=None):
     if fht_kwargs is None:
         fht_kwargs = {}
-    return _fast_hankel_transform(partial(_splat_log_n_layer_refl, xp=xp, log=False), z0, zb, *_prep_splat(ls, D, k2), xp=xp, **fht_kwargs)
+    integrand = partial(_splat_log_n_layer_refl, xp=xp, log=False)
+    return _fast_hankel_transform(integrand, rho, z0, zb, *_prep_splat(ls, D, k2), xp=xp, **fht_kwargs)
 
 
 def _D(mua, musp):
@@ -442,7 +481,7 @@ def model_nlayer_ss_quad(rho, mua, musp, depths, n_media, n_ext, *, xp=None, qua
 model_nlayer_ss = model_nlayer_ss_quad
 
 
-def model_nlayer_ss_fht(rho, mua, musp, depths, n_media, n_ext, *, xp=None, returned: bool = False, fht_kwargs=None):
+def model_nlayer_ss_fht(rho, mua, musp, depths, n_media, n_ext, *, xp=None, fht_kwargs=None):
     """Model Steady-State Reflectance in N Layers with Partial-Current Boundary Condition.
     Source: "Noninvasive determination of the optical properties of two-layered turbid media"
     parameters:
@@ -461,13 +500,7 @@ def model_nlayer_ss_fht(rho, mua, musp, depths, n_media, n_ext, *, xp=None, retu
     # assert depths[0] >= z0
     zb = 2 * D1 * imp
     k2 = _map_tuples(_ss_k2, mua, D)
-    hres, log_r = _nlayer_reflectance_fht(z0, zb, depths, D, k2, xp=xp, fht_kwargs=fht_kwargs)
-    hres /= 2 * pi
-    if returned:
-        return hres, log_r
-    else:
-        # TODO: `interp(log(rho), log_r, _)` or `interp(rho, exp(log_r), _)`
-        return xp.interp(rho, xp.exp(log_r), hres)
+    return _nlayer_reflectance_fht(rho, z0, zb, depths, D, k2, xp=xp, fht_kwargs=fht_kwargs) / (2 * pi)
 
 
 # TODO: deprecate
@@ -506,7 +539,7 @@ def model_nlayer_fd_quad(rho, mua, musp, depths, spatial_freq, n_media, n_ext, *
 model_nlayer_fd = model_nlayer_fd_quad
 
 
-def model_nlayer_fd_fht(rho, mua, musp, depths, spatial_freq, n_media, n_ext, *, xp=None, returned: bool = False, fht_kwargs=None):
+def model_nlayer_fd_fht(rho, mua, musp, depths, spatial_freq, n_media, n_ext, *, xp=None, fht_kwargs=None):
     """Model Frequency-Domain Reflectance in N Layers with Partial-Current Boundary Condition.
     Source: "Noninvasive determination of the optical properties of two-layered turbid media"
     parameters:
@@ -527,13 +560,7 @@ def model_nlayer_fd_fht(rho, mua, musp, depths, spatial_freq, n_media, n_ext, *,
     zb = 2 * D1 * imp
     src_k = 2 * pi * n_media * spatial_freq
     k2 = _map_tuples(partial(_fd_k2, src_k), mua, D)
-    hres, log_r = _nlayer_reflectance_fht(z0, zb, depths, D, k2, xp=xp, fht_kwargs=fht_kwargs)
-    hres /= 2 * pi
-    if returned:
-        return hres, log_r
-    else:
-        # TODO: `interp(log(rho), log_r, _)` or `interp(rho, exp(log_r), _)`
-        return xp.interp(rho, xp.exp(log_r), hres)
+    return _nlayer_reflectance_fht(rho, z0, zb, depths, D, k2, xp=xp, fht_kwargs=fht_kwargs) / (2 * pi)
 
 
 # TODO: deprecate
@@ -575,9 +602,7 @@ def model_nlayer_g1_unnorm_quad(rho, mua, musp, depths, bfi, wavelength, tau, n_
 model_nlayer_g1_unnorm = model_nlayer_g1_unnorm_quad
 
 
-def model_nlayer_g1_unnorm_fht(
-    rho, mua, musp, depths, bfi, wavelength, tau, n_media, n_ext, *, xp=None, returned: bool = False, fht_kwargs=None
-):
+def model_nlayer_g1_unnorm_fht(rho, mua, musp, depths, bfi, wavelength, tau, n_media, n_ext, *, xp=None, fht_kwargs=None):
     """Model G1 (unnormalized electric field autocorrelation) for Diffuse Correlation Spectroscopy in N Layers with Partial-Current Boundary Condition.
     Source1: "Noninvasive determination of the optical properties of two-layered turbid media"
     Source2: "Diffuse optics for tissue monitoring and tomography"
@@ -601,13 +626,7 @@ def model_nlayer_g1_unnorm_fht(
     zb = 2 * D1 * imp
     k0 = 2 * pi * n_media / wavelength
     k2 = _map_tuples(partial(_g1_k2, tau, k0), mua, musp, D, bfi)
-    hres, log_r = _nlayer_reflectance_fht(z0, zb, depths, D, k2, xp=xp, fht_kwargs=fht_kwargs)
-    hres /= 2 * pi
-    if returned:
-        return hres, log_r
-    else:
-        # TODO: `interp(log(rho), log_r, _)` or `interp(rho, exp(log_r), _)`
-        return xp.interp(rho, xp.exp(log_r), hres)
+    return _nlayer_reflectance_fht(rho, z0, zb, depths, D, k2, xp=xp, fht_kwargs=fht_kwargs) / (2 * pi)
 
 
 # TODO: deprecate
